@@ -32,7 +32,7 @@ public class LogIngestDto
     [JsonPropertyName("msg")]
     public string Msg { get; set; } = "";
 
-    /// <summary>毫秒时间戳</summary>
+    /// <summary>服务器上报的 Unix 秒级时间戳，兼容毫秒时间戳</summary>
     [JsonPropertyName("time_ms")]
     public long TimeMs { get; set; }
 }

@@ -8,7 +8,10 @@
     var fmt = "yyyy-MM-ddTHH:mm";
 }
 
-<div id="app">
+<style>
+    #app[v-cloak] .lv-test-panel { display: none; }
+</style>
+<div id="app" v-cloak>
     <!-- Header -->
     <header class="lv-header">
         <a class="lv-back-btn" href="/logViewer">← 返回主界面</a>

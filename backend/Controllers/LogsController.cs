@@ -64,8 +64,8 @@ public class LogsController : ControllerBase
                 Title = dto.Title ?? "",
                 Msg = dto.Msg ?? "",
                 Traceback = traceback,
-                TimeMs = dto.TimeMs,
-                CreatedAt = DateTime.UtcNow.AddHours(8)
+                TimeMs = dto.TimeMs is > 0 and < 10_000_000_000 ? dto.TimeMs * 1000 : dto.TimeMs,
+                CreatedAt = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).DateTime
             };
 
             _db.ErrorLogs.Add(entity);

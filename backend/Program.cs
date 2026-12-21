@@ -80,8 +80,6 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
-Console.WriteLine($"[LogViewer] Starting on http://localhost:5001{pathBase} (base: {pathBase})");
-
 // 启动时异步加载缓存
 _ = Task.Run(async () =>
 {
@@ -98,4 +96,4 @@ _ = Task.Run(async () =>
     }
 });
 
-app.Run("http://localhost:5001");
+app.Run();

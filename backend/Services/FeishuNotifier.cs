@@ -27,11 +27,36 @@ public class FeishuNotifier
         if (!_config.GetValue<bool>("Feishu:Enabled"))
             return false;
 
-        var levelUpper = level?.ToUpperInvariant() ?? "";
-        if (levelUpper == "ERROR" && _config.GetValue<bool>("Feishu:NotifyOnError"))
-            return true;
+        return level?.ToUpperInvariant() switch
+        {
+            "ERROR" => _config.GetValue<bool>("Feishu:NotifyOnError"),
+            "WARN" => _config.GetValue<bool>("Feishu:NotifyOnWarn"),
+            _ => false
+        };
+    }
 
-        return false;
+    private string? ResolveWebhook(string clusterName, string level)
+    {
+        var cluster = clusterName?.Trim() ?? "";
+        var match = System.Text.RegularExpressions.Regex.Match(cluster,
+            @"^(?:(?:server|s)[-_]?)?([0-9]+)服?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (int.TryParse(match.Groups[1].Value, out var server))
+        {
+            var rule = _config.GetSection("Feishu:ServerRules").GetChildren().FirstOrDefault(r =>
+                server >= r.GetValue<int>("From") && server <= r.GetValue("To", int.MaxValue));
+            if (rule != null)
+            {
+                var isWarn = string.Equals(level, "WARN", StringComparison.OrdinalIgnoreCase);
+                if (isWarn && !rule.GetValue("NotifyOnWarn", true))
+                    return null;
+
+                // 未设置时继承默认地址，显式留空则不发送。
+                return rule[isWarn ? "WarnWebhook" : "ErrorWebhook"] ?? _config["Feishu:Webhook"];
+            }
+        }
+
+        var webhook = _config[$"Feishu:ClusterWebhooks:{cluster}"];
+        return string.IsNullOrWhiteSpace(webhook) ? _config["Feishu:Webhook"] : webhook;
     }
 
     /// <summary>
@@ -39,8 +64,11 @@ public class FeishuNotifier
     /// </summary>
     public async Task NotifyAsync(LogItemDto log)
     {
-        var webhook = _config["Feishu:Webhook"];
-        if (string.IsNullOrEmpty(webhook) || webhook.Contains("xxxxxxxx"))
+        var webhook = ResolveWebhook(log.ClusterName, log.Level);
+        if (webhook == null)
+            return;
+
+        if (string.IsNullOrWhiteSpace(webhook) || webhook.Contains("xxxxxxxx"))
         {
             _logger.LogWarning("[Feishu] Webhook 未配置，跳过通知");
             return;
@@ -74,11 +102,9 @@ public class FeishuNotifier
     /// <summary>
     /// 构建飞书卡片消息
     /// </summary>
-    private object BuildMessage(LogItemDto log)
+    private static object BuildMessage(LogItemDto log)
     {
-        var time = log.TimeMs > 0
-            ? DateTimeOffset.FromUnixTimeMilliseconds(log.TimeMs).ToString("yyyy-MM-dd HH:mm:ss")
-            : log.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss");
+        var time = log.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
 
         var msgPreview = log.Msg?.Length > 200
             ? log.Msg[..200] + "..."
