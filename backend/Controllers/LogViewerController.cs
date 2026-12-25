@@ -1,22 +1,11 @@
 using Microsoft.AspNetCore.Mvc;
-using LogViewer.Api.Data;
-using Microsoft.EntityFrameworkCore;
 using LogViewer.Api.Services;
 
 namespace LogViewer.Api.Controllers;
 
-public class LogViewerController : Controller
+public class LogViewerController(LogCacheService cache) : Controller
 {
-    private readonly AppDbContext _db;
-    private readonly ILogger<LogViewerController> _logger;
-    private readonly LogCacheService _cache;
-
-    public LogViewerController(AppDbContext db, ILogger<LogViewerController> logger, LogCacheService cache)
-    {
-        _db = db;
-        _logger = logger;
-        _cache = cache;
-    }
+    private readonly LogCacheService _cache = cache;
 
     public async Task<IActionResult> Index()
     {

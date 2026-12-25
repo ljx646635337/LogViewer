@@ -1,5 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
+using MongoDB.Driver;
 using LogViewer.Api.Data;
 using LogViewer.Api.Dtos;
 using LogViewer.Api.Models;
@@ -64,32 +64,18 @@ public class LogsController : ControllerBase
                 Title = dto.Title ?? "",
                 Msg = dto.Msg ?? "",
                 Traceback = traceback,
-                TimeMs = dto.TimeMs is > 0 and < 10_000_000_000 ? dto.TimeMs * 1000 : dto.TimeMs,
-                CreatedAt = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).DateTime
+                TimeMs = dto.TimeMs is > 0 and < 10_000_000_000 ? dto.TimeMs * 1000 : dto.TimeMs
             };
 
-            _db.ErrorLogs.Add(entity);
-            await _db.SaveChangesAsync();
+            await _db.InsertAsync(entity);
 
             _logger.LogInformation(
                 "[Ingest] id={Id} level={Level} cluster={Cluster} node={Node}",
                 entity.Id, entity.Level, entity.ClusterName, entity.NodeName);
 
             // 追加到缓存
-            var logItem = new LogItemDto
-            {
-                Id = entity.Id,
-                Level = entity.Level,
-                ClusterName = entity.ClusterName,
-                NodeName = entity.NodeName,
-                Tag = entity.Tag,
-                Title = entity.Title,
-                Msg = entity.Msg,
-                Traceback = entity.Traceback,
-                TimeMs = entity.TimeMs,
-                CreatedAt = entity.CreatedAt
-            };
-            _cache.AppendLog(logItem);
+            var logItem = entity.ToDto();
+            _cache.AppendLog(entity);
 
             // 飞书通知（异步，不阻塞返回）
             if (_feishu.ShouldNotify(entity.Level))
@@ -115,7 +101,7 @@ public class LogsController : ControllerBase
     public async Task<ActionResult<LogPagedResultDto>> Query([FromQuery] LogQueryDto query)
     {
         // 空值时设置默认值：start_time 当天 00:00（东八区），end_time 当前时间
-        var nowBeijing = DateTimeOffset.UtcNow.AddHours(8);
+        var nowBeijing = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8));
         var nowTs = nowBeijing.ToUnixTimeMilliseconds();
         var todayStartTs = new DateTimeOffset(nowBeijing.Year, nowBeijing.Month, nowBeijing.Day, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds();
         var effectiveStartTime = query.start_time > 0 ? query.start_time : todayStartTs;
@@ -137,41 +123,18 @@ public class LogsController : ControllerBase
     [HttpGet("options")]
     public async Task<ActionResult<LogOptionsDto>> GetOptions()
     {
-        var logs = _db.ErrorLogs.AsNoTracking();
-
-        var levels = await logs
-            .Select(l => l.Level)
-            .Distinct()
-            .OrderBy(l => l)
-            .ToListAsync();
-
-        var clusters = await logs
-            .Select(l => l.ClusterName)
-            .Where(l => l != "")
-            .Distinct()
-            .OrderBy(l => l)
-            .ToListAsync();
-
-        var nodes = await logs
-            .Select(l => l.NodeName)
-            .Where(l => l != "")
-            .Distinct()
-            .OrderBy(l => l)
-            .ToListAsync();
-
-        var tags = await logs
-            .Select(l => l.Tag)
-            .Where(l => l != "")
-            .Distinct()
-            .OrderBy(l => l)
-            .ToListAsync();
+        async Task<List<string>> Values(string field)
+        {
+            using var cursor = await _db.ErrorLogs.DistinctAsync<string>(field, FilterDefinition<ErrorLog>.Empty);
+            return (await cursor.ToListAsync()).Where(v => !string.IsNullOrEmpty(v)).Order().ToList();
+        }
 
         return Ok(new LogOptionsDto
         {
-            Levels = levels,
-            ClusterNames = clusters,
-            NodeNames = nodes,
-            Tags = tags
+            Levels = await Values(nameof(ErrorLog.Level)),
+            ClusterNames = await Values(nameof(ErrorLog.ClusterName)),
+            NodeNames = await Values(nameof(ErrorLog.NodeName)),
+            Tags = await Values(nameof(ErrorLog.Tag))
         });
     }
 
@@ -183,28 +146,8 @@ public class LogsController : ControllerBase
     [HttpGet("{id:long}")]
     public async Task<ActionResult<LogItemDto>> GetById(long id)
     {
-        var log = await _db.ErrorLogs
-            .AsNoTracking()
-            .Where(l => l.Id == id)
-            .Select(l => new LogItemDto
-            {
-                Id = l.Id,
-                Level = l.Level,
-                ClusterName = l.ClusterName,
-                NodeName = l.NodeName,
-                Tag = l.Tag,
-                Title = l.Title,
-                Msg = l.Msg,
-                Traceback = l.Traceback,
-                TimeMs = l.TimeMs,
-                CreatedAt = l.CreatedAt
-            })
-            .FirstOrDefaultAsync();
-
-        if (log == null)
-            return NotFound();
-
-        return Ok(log);
+        var log = await _db.ErrorLogs.Find(l => l.Id == id).FirstOrDefaultAsync();
+        return log == null ? NotFound() : Ok(log.ToDto());
     }
 
     // ===== Traceback 提取逻辑 =====

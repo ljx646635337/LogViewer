@@ -1,38 +1,63 @@
-using Microsoft.EntityFrameworkCore;
 using LogViewer.Api.Models;
+using MongoDB.Bson;
+using MongoDB.Driver;
 
 namespace LogViewer.Api.Data;
 
-/// <summary>
-/// 数据库上下文
-/// </summary>
-public class AppDbContext : DbContext
+public sealed class AppDbContext
 {
-    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
+    private readonly IMongoCollection<BsonDocument> _counters;
+    public IMongoCollection<ErrorLog> ErrorLogs { get; }
+    public int RetentionDays { get; }
+
+    public AppDbContext(IMongoClient client, IConfiguration config)
     {
+        var settings = config.GetRequiredSection("MongoDB");
+        var db = client.GetDatabase(settings["DatabaseName"]);
+        ErrorLogs = db.GetCollection<ErrorLog>(settings["CollectionName"]);
+        _counters = db.GetCollection<BsonDocument>("log_viewer_counters");
+        RetentionDays = settings.GetValue<int>("RetentionDays");
+        if (RetentionDays < 0 || RetentionDays > int.MaxValue / 86400)
+            throw new InvalidOperationException("MongoDB:RetentionDays 超出 TTL 支持范围");
     }
 
-    public DbSet<ErrorLog> ErrorLogs { get; set; } = null!;
-
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    public async Task InsertAsync(ErrorLog log)
     {
-        base.OnModelCreating(modelBuilder);
+        // 每个集合独立计数，多实例写入仍沿用数字 ID。
+        var counter = await _counters.FindOneAndUpdateAsync(
+            new BsonDocument("_id", ErrorLogs.CollectionNamespace.CollectionName),
+            Builders<BsonDocument>.Update.Inc("value", 1L),
+            new FindOneAndUpdateOptions<BsonDocument> { IsUpsert = true, ReturnDocument = ReturnDocument.After });
+        log.Id = counter["value"].AsInt64;
+        await ErrorLogs.InsertOneAsync(log);
+    }
 
-        modelBuilder.Entity<ErrorLog>(entity =>
+    public async Task EnsureIndexesAsync()
+    {
+        var keys = Builders<ErrorLog>.IndexKeys;
+        var sort = keys.Descending(l => l.CreatedAt).Descending(l => l.Id);
+        var indexes = ErrorLogs.Indexes;
+        await indexes.CreateManyAsync(new CreateIndexModel<ErrorLog>[]
         {
-            // 表名
-            entity.ToTable("error_logs");
-
-            // 索引
-            entity.HasIndex(e => e.Level).HasDatabaseName("idx_level");
-            entity.HasIndex(e => e.ClusterName).HasDatabaseName("idx_cluster_name");
-            entity.HasIndex(e => e.NodeName).HasDatabaseName("idx_node_name");
-            entity.HasIndex(e => e.Tag).HasDatabaseName("idx_tag");
-            entity.HasIndex(e => e.TimeMs).HasDatabaseName("idx_time_ms");
-
-            // 复合索引：常用查询组合
-            entity.HasIndex(e => new { e.Level, e.ClusterName, e.NodeName, e.TimeMs })
-                  .HasDatabaseName("idx_composite");
+            new(sort),
+            new(keys.Combine(keys.Ascending(l => l.Level), sort)),
+            new(keys.Combine(keys.Ascending(l => l.ClusterName), sort)),
+            new(keys.Combine(keys.Ascending(l => l.NodeName), sort)),
+            new(keys.Combine(keys.Ascending(l => l.Tag), sort))
         });
+
+        // 只管理本应用命名的 TTL 索引，保留期变更时不需要 collMod 管理权限。
+        const string name = "log_viewer_ttl";
+        using var cursor = await indexes.ListAsync();
+        var existing = (await cursor.ToListAsync()).SingleOrDefault(i => i["name"] == name);
+        var ttl = TimeSpan.FromDays(RetentionDays);
+        if (existing != null)
+        {
+            if (RetentionDays > 0 && existing["expireAfterSeconds"].ToDouble() == ttl.TotalSeconds) return;
+            await indexes.DropOneAsync(name);
+        }
+        if (RetentionDays > 0)
+            await indexes.CreateOneAsync(new CreateIndexModel<ErrorLog>(keys.Ascending(l => l.CreatedAt),
+                new CreateIndexOptions { Name = name, ExpireAfter = ttl }));
     }
 }

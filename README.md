@@ -6,28 +6,28 @@ Skynet 服务端错误日志查看系统，支持日志上报与可视化查看�
 
 | 层 | 技术 |
 |----|------|
-| 后端 | .NET 8 + ASP.NET Core MVC + EF Core + MySQL |
+| 后端 | .NET 8 + ASP.NET Core MVC + MongoDB.Driver |
 | 前端 | Vue 3 (CDN) + 原生 HTML/CSS |
-| 数据库 | MySQL 8 |
+| 数据库 | MongoDB |
 
 ## 快速启动
 
 ### 1. 数据库
 
-```sql
-CREATE DATABASE log_viewer CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-```
+可复用已有 MongoDB 实例。启动前设置环境变量 `MongoDB__ConnectionString`，默认连接 `mongodb://127.0.0.1:27017`。建议只授予日志库 `readWrite` 权限。
+
+`appsettings.json` 的 `MongoDB` 节配置独立数据库 `DatabaseName`（默认 `log_viewer`）及集合 `CollectionName`（默认 `error_logs`）。`log_viewer_counters` 保存递增 ID，备份时需一并保留。
+
+启动时自动创建索引。`RetentionDays` 默认 30，按入库时间异步删除过期记录，设为 0 并重启可关闭自动清理。缩短保留期前请先备份。
 
 ### 2. 后端 (.NET Core)
 
 ```bash
 cd backend
-dotnet restore
-dotnet run --urls="http://0.0.0.0:5001"
+dotnet restore LogViewer.Api.csproj
+dotnet run --project LogViewer.Api.csproj --urls="http://0.0.0.0:5001"
 # 访问 http://localhost:5001/logViewer
 ```
-
-修改 `appsettings.json` 中的 `ConnectionStrings:DefaultConnection` 为你的 MySQL 连接串。
 
 ### 3. Linux 后台运行
 
@@ -112,7 +112,7 @@ log-viewer/
 │   │   ├── LogsController.cs          # 日志 API 控制器
 │   │   ├── LogViewerController.cs      # 主界面控制器
 │   │   └── ErrorsController.cs         # 错误日志查看器控制器
-│   ├── Data/AppDbContext.cs            # EF Core 上下文
+│   ├── Data/AppDbContext.cs            # MongoDB 集合、索引和 ID 分配
 │   ├── Dtos/LogDtos.cs                # 请求/响应 DTO
 │   ├── Models/ErrorLog.cs              # 数据库实体
 │   ├── Program.cs                      # 入口

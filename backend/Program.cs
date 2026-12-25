@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+using MongoDB.Driver;
 using LogViewer.Api.Data;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -10,12 +10,18 @@ builder.Services.AddSingleton<LogViewer.Api.Services.LogCacheService>();
 builder.Services.AddScoped<LogViewer.Api.Services.FeishuNotifier>();
 
 // ===== 1. 数据库配置 =====
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? "Server=localhost;Port=3306;Database=log_viewer;User=root;Password=;";
+var mongo = builder.Configuration.GetRequiredSection("MongoDB");
+var settings = MongoClientSettings.FromConnectionString(mongo["ConnectionString"]
+    ?? throw new InvalidOperationException("缺少 MongoDB:ConnectionString 配置"));
+var username = mongo["Username"];
+var password = mongo["Password"];
+if (string.IsNullOrWhiteSpace(username) != string.IsNullOrEmpty(password))
+    throw new InvalidOperationException("MongoDB 用户名和密码必须同时填写或同时留空");
+if (!string.IsNullOrWhiteSpace(username))
+    settings.Credential = MongoCredential.CreateCredential(mongo["AuthSource"] ?? "admin", username, password);
 
-// MySQL (Pomelo EF Core Provider)
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseMySql(connectionString, ServerVersion.AutoDetect(connectionString)));
+builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(settings));
+builder.Services.AddSingleton<AppDbContext>();
 
 // ===== 2. MVC + Razor（开发环境支持修改视图不重启）=====
 builder.Services.AddControllersWithViews()
@@ -65,20 +71,8 @@ app.MapControllerRoute(
     pattern: "{controller=LogViewer}/{action=Index}/{id?}"
 );
 
-// ===== 7. 自动建表 =====
-using (var scope = app.Services.CreateScope())
-{
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    try
-    {
-        db.Database.EnsureCreated();
-        Console.WriteLine("[Init] Database ensured.");
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"[Init] Database init failed: {ex.Message}");
-    }
-}
+// 启动前确认日志库可用，并同步查询索引和过期策略。
+await app.Services.GetRequiredService<AppDbContext>().EnsureIndexesAsync();
 
 // 启动时异步加载缓存
 _ = Task.Run(async () =>

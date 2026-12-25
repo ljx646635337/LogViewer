@@ -32,5 +32,5 @@ fi
 echo ""
 echo "发布完成！下一步："
 echo "  1. 把 publish-linux 里的文件上传到服务器 /opt/logviewer/"
-echo "  2. 问大哥要 MySQL 的用户名密码"
+echo "  2. 设置 MongoDB__ConnectionString，确保账号对日志库有 readWrite 权限"
 echo "  3. 配置服务器上的 appsettings.json"
